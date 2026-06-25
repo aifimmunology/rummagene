@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "concurrently \"next dev\" \"npm run generate -- --watch ./src/graphql/**/*.graphql\"",
-    "build": "concurrently -k -s first \"next build\" \"npm run start:graphql\"",
+    "build": "next build",
     "start:graphql": "ts-node src/cli/graphql.ts",
     "start": "next start",
     "lint": "next lint",

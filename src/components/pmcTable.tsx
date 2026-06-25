@@ -23,7 +23,7 @@ export default function PmcTable({ terms, data, gene_set_ids }: { terms?: Map<st
 
   const dataFiltered = React.useMemo(() =>
     data?.filter(el => {
-      const rowToSearch = el?.title + (terms?.get(el?.pmcid)?.join(' ') || '')
+      const rowToSearch = [el?.title ?? '', terms?.get(el?.pmcid)?.join(' ') ?? ''].join(' ')
       return (rowToSearch?.toLowerCase().includes(searchTerm.toLowerCase()))
     }),
   [data, terms, searchTerm])
