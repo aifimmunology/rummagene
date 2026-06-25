@@ -1,21 +1,27 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   experimental: {
-    serverActions: {
-      allowedOrigins: ['*'],
-    },
+    serverActions: true,
   },
   async rewrites() {
-    return [
-      {
-        source: '/graphql',
-        destination: '/api/graphql',
-      },
-      {
-        source: '/graphiql',
-        destination: '/api/graphiql',
-      },
-    ]
+    return {
+      beforeFiles: [
+        {
+          source: '/latest.gmt',
+          destination: '/api/download.gmt',
+        },
+      ],
+      afterFiles: [
+        {
+          source: '/graphql',
+          destination: '/api/graphql',
+        },
+        {
+          source: '/graphiql',
+          destination: '/api/graphiql',
+        },
+      ],
+    }
   },
 }
 
