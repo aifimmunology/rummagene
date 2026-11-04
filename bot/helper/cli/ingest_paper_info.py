@@ -1,13 +1,69 @@
 import traceback
+import os
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from tqdm import tqdm
 from helper.cli import cli
 import df2pg
 
-def import_paper_info(plpy):
-  import pandas as pd
-  import requests
-  import re
 
+def _article_id(article_ids, idtype):
+  for article_id in article_ids or []:
+    if article_id.get('idtype') == idtype:
+      return article_id.get('value')
+
+
+def _publication_year(summary):
+  match = re.search(r'\b(19|20)\d{2}\b', summary.get('pubdate') or '')
+  return int(match.group(0)) if match else None
+
+
+def _fetch_pmc_batch(pmcids):
+  import requests
+
+  ids_string = ",".join(re.sub(r"^PMC(\d+)$", r"\1", pmcid) for pmcid in pmcids)
+  params = {
+    'db': 'pmc',
+    'retmode': 'json',
+    'id': ids_string,
+    'tool': 'rummagene',
+    'email': os.getenv('EMAIL', ''),
+  }
+  if os.getenv('API_KEY'):
+    params['api_key'] = os.environ['API_KEY']
+  for attempt in range(10):
+    try:
+      response = requests.get(
+        'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi',
+        params=params,
+        timeout=60,
+      )
+      response.raise_for_status()
+      ids_info = response.json()
+      records = []
+      for uid in ids_info.get('result', {}).get('uids', []):
+        summary = ids_info['result'].get(uid, {})
+        pmcid = _article_id(summary.get('articleids'), 'pmcid') or f"PMC{uid}"
+        title = summary.get('title')
+        if title:
+          records.append(dict(
+            pmcid=pmcid,
+            yr=_publication_year(summary),
+            doi=_article_id(summary.get('articleids'), 'doi'),
+            title=title,
+          ))
+      return records
+    except KeyboardInterrupt:
+      raise
+    except Exception:
+      traceback.print_exc()
+      if attempt == 9:
+        raise RuntimeError('Error connecting to E-utilities API after 10 attempts')
+      print('Error resolving info. Retrying...')
+      time.sleep(min(30, 2 ** attempt))
+
+def import_paper_info(plpy):
   # find subset to add info to
   to_ingest = [
     r['pmc']
@@ -23,53 +79,25 @@ def import_paper_info(plpy):
     )
   ]
 
-  # use information from bulk download metadata table (https://ftp.ncbi.nlm.nih.gov/pub/pmc/)
-  pmc_meta = pd.read_csv('https://ftp.ncbi.nlm.nih.gov/pub/pmc/PMC-ids.csv.gz', usecols=['PMCID', 'Year', 'DOI'], index_col='PMCID', compression='gzip')
-  pmc_meta = pmc_meta[pmc_meta.index.isin(to_ingest)]
-  if pmc_meta.shape[0] == 0:
+  if not to_ingest:
     return
 
-  title_dict = {}
-  for i in tqdm(range(0, len(to_ingest), 250), 'Pulling titles...'):
-    while True:
-      j = 0
-      try:
-        ids_string = ",".join([re.sub(r"^PMC(\d+)$", r"\1", id) for id in to_ingest[i:i+250]])
-        res = requests.get(f'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pmc&retmode=json&id={ids_string}')
-        ids_info = res.json()
-        for id in ids_info['result']['uids']:
-          try:
-            title_dict[f"PMC{id}"] = ids_info['result'][id]['title']
-          except KeyError:
-            pass
-        break
-      except KeyboardInterrupt:
-        raise
-      except Exception as e:
-        traceback.print_exc()
-        print('Error resolving info. Retrying...')
-        j += 1
-        if j >= 10:
-          raise RuntimeError(f'Error connecting to E-utilites api...')
+  records = []
+  batches = [to_ingest[i:i+250] for i in range(0, len(to_ingest), 250)]
+  with ThreadPoolExecutor(max_workers=3) as executor:
+    for batch_records in tqdm(
+      executor.map(_fetch_pmc_batch, batches),
+      total=len(batches),
+      desc='Pulling titles...',
+    ):
+      records.extend(batch_records)
 
-  if title_dict:
+  if records:
     df2pg.copy_from_records(
       con=plpy.conn,
       table='app_public_v2.pmc_info',
       columns=('pmcid', 'yr', 'doi', 'title'),
-      records=tqdm((
-          dict(
-            pmcid=pmc,
-            yr=int(pmc_meta.at[pmc, 'Year']),
-            doi=pmc_meta.at[pmc, 'DOI'],
-            title=title_dict[pmc],
-          )
-          for pmc in pmc_meta.index.values
-          if pmc in title_dict
-        ),
-        total=len(title_dict),
-        desc='Inserting PMC info..'
-      )
+      records=tqdm(records, total=len(records), desc='Inserting PMC info..')
     )
 
 @cli.command()
